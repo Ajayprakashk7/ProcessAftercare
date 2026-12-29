@@ -66,7 +66,9 @@ def validate_identity(row,*,raw=False):
     require(integer(row["pid"],2,MAX_PID) and integer(row["uid"],1,2**32-1)
             and integer(row["unique_id"],1,MAX_U64) and integer(row["start_sec"],1,MAX_U64)
             and integer(row["start_usec"],0,999999) and integer(row["parent_pid"],0,MAX_PID)
-            and integer(row["parent_unique_id"]) and row["state"] in STATES,"invalid-identity")
+            and integer(row["parent_unique_id"]) and row["state"] in STATES
+            and row["parent_pid"]!=row["pid"] and row["parent_unique_id"]!=row["unique_id"],
+            "invalid-identity")
     if raw:
         require(integer(row["image_version"],-2**31,2**31-1),"invalid-identity")
     else:
@@ -146,7 +148,11 @@ class Darwin:
         require(sys.platform=="darwin" and os.uname().machine=="arm64" and
                 C.sizeof(C.c_void_p)==8 and C.sizeof(BsdInfo)==136 and
                 C.sizeof(UniqueInfo)==56 and C.sizeof(CombinedInfo)==192 and
-                C.sizeof(TaskInfo)==96,"unsupported-platform")
+                C.sizeof(TaskInfo)==96 and BsdInfo.words.offset==0 and
+                BsdInfo.start_sec.offset==120 and BsdInfo.start_usec.offset==128 and
+                UniqueInfo.unique_id.offset==16 and UniqueInfo.parent_unique_id.offset==24 and
+                UniqueInfo.idversion.offset==32 and CombinedInfo.unique.offset==136,
+                "unsupported-platform")
         require(os.getuid()!=0 and os.getuid()==os.geteuid(),"unprivileged-user-required")
         self.uid=os.getuid()
         try:
@@ -237,10 +243,13 @@ def body_valid(body):
             and isinstance(body["samples"],list) and 0<len(body["samples"])<=MAX_PIDS,
             "invalid-receipt")
     pids=[]
+    unique_ids=set()
     for row in body["samples"]:
         validate_identity(row)
         require(row["uid"]==body["uid"] and row["state"] in LIVE_STATES,"invalid-receipt")
         pids.append(row["pid"])
+        require(row["unique_id"] not in unique_ids,"duplicate-process-identity")
+        unique_ids.add(row["unique_id"])
     valid_pids(pids)
 
 
@@ -309,6 +318,7 @@ def compare_data(native,receipt,uid):
     require(receipt["uid"]==uid,"receipt-owner-mismatch")
     boot=stable_boot(native,receipt["boot_id"])
     rows=[]
+    current_unique_ids=set()
     for ordinal,old in enumerate(receipt["samples"],1):
         status,current,reason=native.observe(old["pid"],uid)
         row=dict(ordinal=ordinal,captured_rss_bytes=old["rss_bytes"])
@@ -319,6 +329,8 @@ def compare_data(native,receipt,uid):
         else:
             validate_identity(current)
             require(current["pid"]==old["pid"] and current["uid"]==uid,"identity-not-owned")
+            require(current["unique_id"] not in current_unique_ids,"duplicate-process-identity")
+            current_unique_ids.add(current["unique_id"])
             if current["unique_id"]!=old["unique_id"]:
                 row["outcome"]="pid-reused"
             elif lifetime(old)!=lifetime(current):
@@ -435,7 +447,9 @@ def check_stamp(path,expected):
 
 
 def write_receipt(path,data):
-    require(isinstance(data,bytes) and 0<len(data)<=MAX_RECEIPT,"invalid-receipt-size")
+    # The low-level writer, not only the CLI, must reject malformed evidence
+    # before any temp file or destination is created.
+    parse_receipt(data)
     with parent_file(path) as (parent,name):
         parent_id=mark(os.fstat(parent))[:2]
         temp=".processaftercare-"+secrets.token_hex(16)+".tmp"
@@ -488,16 +502,54 @@ class SafeParser(argparse.ArgumentParser):
         self.exit(2,"ProcessAftercare: invalid arguments; use --help.\n")
 
 
+class OneReceipt(argparse.Action):
+    def __call__(self,parser,namespace,values,option_string=None):
+        if getattr(namespace,self.dest,None) is not None:
+            parser.error("duplicate receipt option")
+        setattr(namespace,self.dest,values)
+
+
+def pid_argument(value):
+    if not (1<=len(value)<=10 and all("0"<=ch<="9" for ch in value) and
+            integer(int(value),2,MAX_PID)):
+        raise argparse.ArgumentTypeError("invalid PID")
+    return int(value)
+
+
 def main(argv=None):
-    parser=SafeParser(prog="processaftercare",description=__doc__)
-    parser.add_argument("--version",action="version",version=VERSION)
+    argv=list(sys.argv[1:] if argv is None else argv)
+    # Argparse informational actions exit before parsing other options.
+    # Explicit standalone help/version cannot accidentally mask a scan.
+    parser=SafeParser(prog="processaftercare",description=__doc__,
+                      allow_abbrev=False,add_help=False)
+    parser.add_argument("-h","--help",action="store_true",dest="help_requested",
+                        help="show help (standalone only)")
+    parser.add_argument("--version",action="store_true",help="show version (standalone only)")
     commands=parser.add_subparsers(dest="command",required=True)
-    capture=commands.add_parser("capture",help="Record nominated currently live process identities.")
-    capture.add_argument("--pid",type=int,action="append",required=True)
-    capture.add_argument("--receipt",required=True)
-    verify=commands.add_parser("verify",help="Check the same nominated lifetimes after session close.")
-    verify.add_argument("--receipt",required=True)
+    capture=commands.add_parser("capture",help="Record nominated currently live process identities.",
+                                allow_abbrev=False,add_help=False)
+    capture.add_argument("-h","--help",action="store_true",dest="sub_help",help="show command help")
+    capture.add_argument("--pid",type=pid_argument,action="append",required=True)
+    capture.add_argument("--receipt",action=OneReceipt,required=True)
+    verify=commands.add_parser("verify",help="Check the same nominated lifetimes after session close.",
+                               allow_abbrev=False,add_help=False)
+    verify.add_argument("-h","--help",action="store_true",dest="sub_help",help="show command help")
+    verify.add_argument("--receipt",action=OneReceipt,required=True)
+    if argv==["--version"]:
+        print(VERSION)
+        return 0
+    if argv in (["-h"],["--help"]):
+        parser.print_help()
+        return 0
+    if argv in (["capture","-h"],["capture","--help"]):
+        capture.print_help()
+        return 0
+    if argv in (["verify","-h"],["verify","--help"]):
+        verify.print_help()
+        return 0
     args=parser.parse_args(argv)
+    if args.help_requested or args.version or args.sub_help:
+        parser.error("mixed informational and inspection arguments")
     try:
         backend=Darwin()
         uid=os.getuid()

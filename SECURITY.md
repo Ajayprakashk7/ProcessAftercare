@@ -31,11 +31,11 @@ parent IDs, RSS, capture time. It is not anonymous. The checksum detects
 accidental changes but does not authenticate provenance; edited/forged
 receipts can manufacture claims. Protect the original. Private parent
 and receipt modes, single-link check, no-follow physical path traversal,
-extended ACL rejection, exact-size bounds, exclusive publication and
+extended ACL rejection, exact-size bounds, strict receipt schema/identity validation before publication, exclusive publication and
 readback protect against ordinary errors, not malicious same-user writers,
 outer directory ACLs, other ACL systems, backup copies or arbitrary
 network filesystem semantics. No raw path or native error is printed.
-A failed atomic publication can leave a private temp file or a complete
+Duplicate process unique IDs across distinct nominated PIDs or self-parent fields are inconsistent metadata and fail closed; informational CLI flags cannot mask a requested inspection. A failed atomic publication can leave a private temp file or a complete
 but unaccepted path; never use evidence from a failed command.
 
 Reports contain only static findings, ordinals, outcomes, optional RSS and

@@ -130,7 +130,7 @@ atomic lifecycle guarantee, process handle or authorization is created.
   unknown observation, permission/resource/IO failure or other incomplete
   evidence. Never interpret this as successful cleanup.
 
-All normal command output is one JSON object. Capture emits status, count
+All normal inspection command output is one JSON object. Standalone help/version requests (including command-specific help) are informational only; mixing them with inspection flags is an invalid command, not proof of a check. CLI PID arguments are decimal digits and the receipt option is singular. Capture emits status, count
 and static findings; verify emits status, count, ordinal, outcome, optional
 RSS and parent-change / PPID-one booleans. Reports intentionally omit PID,
 owner ID, process identity, timestamps, boot UUID, paths, raw commands and
@@ -160,8 +160,8 @@ writer. Use a trusted local workspace; outer directory ACLs and network
 filesystems are out of scope.
 
 Limits: max 128 unique nominated PIDs, positive PIDs 2–2^31−1, 128 KiB receipt,
-64 physical path components and 1023 path bytes. Strict JSON rejects malformed
-schema, duplicate keys, unexpected fields, floats and inconsistent identity.
+64 physical path components and 1023 path bytes. Strict JSON validation applies before both reading and writing receipts and rejects malformed
+schema, duplicate keys, unexpected fields, floats, self-parent fields and duplicate kernel process identities within a boot.
 The only native process query inputs are explicitly nominated PIDs; no
 enumeration or collection of arbitrary processes occurs.
 

@@ -10,3 +10,5 @@
 - Redacted ordinal JSON reports, package/CLI, original synthetic fixtures,
   controlled natural-exit demo, macOS CI.
 - No process discovery, argv/environment collection, signals or cleanup.
+
+- Independent QA: reject duplicate kernel lifetime identities, self-parent fields, malformed receipt writes and ambiguous/mixed informational command flags; validate native ABI offsets and retain explicit PID-only diagnostics.

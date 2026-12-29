@@ -57,7 +57,7 @@ class Logic(unittest.TestCase):
         self.assertEqual(core.observe_pair(PID,UID,reader,lambda pid:None)[0],"unknown")
 
     def test_pid_reuse_during_sample_unknown(self):
-        calls=iter([raw(),raw(unique=111)])
+        calls=iter([raw(),raw(unique=112)])
         self.assertEqual(core.observe_pair(PID,UID,lambda pid:next(calls),lambda pid:None)[0],"unknown")
 
     def test_exec_during_sample_unknown(self):
@@ -118,7 +118,7 @@ class Logic(unittest.TestCase):
         self.assertNotIn("reaped",json.dumps(report))
 
     def test_unknown_has_precedence(self):
-        receipt=core.make_receipt(BOOT,UID,[stored(),stored(pid=PID+1)])
+        receipt=core.make_receipt(BOOT,UID,[stored(),stored(pid=PID+1,unique=987654322)])
         f=Fake({PID:("observed",stored(),None),PID+1:("unknown",None,"metadata-unavailable")})
         code,report=core.compare_data(f,receipt,UID)
         self.assertEqual(code,2)
@@ -174,6 +174,16 @@ class Logic(unittest.TestCase):
         with self.assertRaises(core.Fault):
             core.parse_receipt(b"x"*(core.MAX_RECEIPT+1))
 
+    def test_native_metadata_abi_offsets(self):
+        self.assertEqual(core.BsdInfo.words.offset,0)
+        self.assertEqual(core.BsdInfo.start_sec.offset,120)
+        self.assertEqual(core.BsdInfo.start_usec.offset,128)
+        self.assertEqual(core.UniqueInfo.unique_id.offset,16)
+        self.assertEqual(core.UniqueInfo.parent_unique_id.offset,24)
+        self.assertEqual(core.UniqueInfo.idversion.offset,32)
+        self.assertEqual(core.CombinedInfo.unique.offset,136)
+        self.assertEqual(C.sizeof(core.TaskInfo),96)
+
     def test_native_short_or_errno_is_not_disappearance(self):
         backend=core.Darwin.__new__(core.Darwin)
         for result,err in ((0,errno.EPERM),(0,errno.EINVAL),(1,errno.ESRCH)):
@@ -189,6 +199,49 @@ class Logic(unittest.TestCase):
         backend.proc=gone
         with self.assertRaises(core.Gone):
             backend.query(PID,18,core.CombinedInfo)
+
+
+    def test_duplicate_kernel_identity_and_self_parent_rejected(self):
+        for samples in (
+            [stored(), stored(pid=PID+1)],
+            [stored(parent=PID)],
+            [stored(parent_unique_id=987654321)],
+        ):
+            with self.assertRaises(core.Fault):
+                core.make_receipt(BOOT,UID,samples)
+
+    def test_duplicate_current_unique_ids_fail_closed(self):
+        receipt=core.make_receipt(BOOT,UID,[stored(),stored(pid=PID+1,unique=987654322)])
+        f=Fake({PID:("observed",stored(unique=99),None),
+                PID+1:("observed",stored(pid=PID+1,unique=99),None)})
+        with self.assertRaises(core.Fault):
+            core.compare_data(f,receipt,UID)
+
+    def test_information_options_cannot_skip_capture_or_verify(self):
+        for args in (
+            ["--version","capture","--pid","12345","--receipt","/synthetic/path"],
+            ["capture","--help","--pid","12345","--receipt","/synthetic/path"],
+            ["capture","-hh","--pid","12345","--receipt","/synthetic/path"],
+            ["verify","-hfoo","--receipt","/synthetic/path"],
+        ):
+            proc=subprocess.run([sys.executable,"-B",str(Path(core.__file__).resolve()),*args],
+                                capture_output=True,text=True,timeout=3)
+            self.assertEqual(proc.returncode,2,args)
+            self.assertNotIn("/synthetic/path",proc.stderr+proc.stdout)
+
+    def test_cli_invalid_selection_does_not_touch_native_api(self):
+        from contextlib import redirect_stdout,redirect_stderr
+        for args in (
+            ["capture","--p","12345","--receipt","/synthetic/path"],
+            ["capture","--pid","1_234","--receipt","/synthetic/path"],
+            ["capture","--pid","+12345","--receipt","/synthetic/path"],
+            ["capture","--pid","12345","--receipt","/synthetic/path","--receipt","/synthetic/path2"],
+        ):
+            with patch("processaftercare.Darwin") as native, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as exit_code:
+                    core.main(args)
+                self.assertEqual(exit_code.exception.code,2)
+                native.assert_not_called()
 
 @unittest.skipUnless(sys.platform=="darwin" and os.uname().machine=="arm64" and os.getuid()!=0,"Arm64 macOS only")
 class NativeAndFiles(unittest.TestCase):
@@ -206,12 +259,19 @@ class NativeAndFiles(unittest.TestCase):
         actual,stamp=core.read_receipt(self.receipt)
         self.assertEqual(actual["checksum"],json.loads(data)["checksum"])
         with self.assertRaises((core.Fault,OSError)):
-            core.write_receipt(self.receipt,b"new")
+            core.write_receipt(self.receipt,core.canonical(core.make_receipt(BOOT,UID,[stored(unique=123)])))
         self.assertEqual(self.receipt.read_bytes(),data)
+
+    def test_invalid_receipt_bytes_are_not_published(self):
+        for data in (b"not-json", b"{}", b'{"schema_version":1}'):
+            with self.assertRaises(core.Fault):
+                core.write_receipt(self.receipt,data)
+            self.assertFalse(self.receipt.exists())
+            self.assertEqual(list(self.root.iterdir()),[])
 
     def test_symlink_fifo_and_hardlink_refused(self):
         self.receipt.symlink_to(self.root/"absent")
-        with self.assertRaises((core.Fault,OSError)): core.write_receipt(self.receipt,b"new")
+        with self.assertRaises((core.Fault,OSError)): core.write_receipt(self.receipt,core.canonical(core.make_receipt(BOOT,UID,[stored(unique=123)])))
         self.receipt.unlink()
         os.mkfifo(self.receipt,0o600)
         with self.assertRaises((core.Fault,OSError)): core.read_receipt(self.receipt)
@@ -223,7 +283,7 @@ class NativeAndFiles(unittest.TestCase):
     def test_acl_private_parent_rejected(self):
         subprocess.run(["/bin/chmod","+a","everyone allow read,file_inherit",str(self.root)],check=True)
         try:
-            with self.assertRaises(core.Fault): core.write_receipt(self.receipt,b"synthetic")
+            with self.assertRaises(core.Fault): core.write_receipt(self.receipt,core.canonical(core.make_receipt(BOOT,UID,[stored()])))
             self.assertFalse(self.receipt.exists())
         finally:
             subprocess.run(["/bin/chmod","-N",str(self.root)],check=True)
