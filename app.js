@@ -1,6 +1,7 @@
 "use strict";
 const byId=id=>document.getElementById(id);
 document.querySelectorAll('button.copy').forEach(button=>{
+  button.hidden=false;
   button.addEventListener('click',async()=>{
     const value=button.parentElement.querySelector('code').textContent;
     try{await navigator.clipboard.writeText(value);button.textContent='Copied';}
@@ -31,3 +32,19 @@ async function refresh(){
   byId('freshness').textContent=count===3?'Live GitHub metadata • examples and documentation are pinned to '+metadata.sha.slice(0,8):count===0?'Published snapshot • live metadata unavailable':'Partially refreshed • unavailable fields retain published snapshot';
 }
 refresh();
+const traceControls=document.querySelector('.trace-controls');traceControls.hidden=false;
+const motion=matchMedia('(prefers-reduced-motion: reduce)');
+let traceTimeline;
+const traceDetails={same:'Same live means the same nominated lifetime was observed. It may be intentionally reused, not an orphan.',ended:'Not live observed means no live instance of the original nominated identity was observed. It is not proof of reaping or cause of exit.',reused:'A stable newly observed lifetime under the same PID has a different kernel unique ID. This is not the original process.'};
+traceControls.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{
+ const state=b.dataset.trace;if(!traceDetails[state])return;
+ traceControls.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+ document.getElementById('trace-detail').textContent=traceDetails[state];
+ if(traceTimeline){traceTimeline.progress(1);traceTimeline.kill();}
+ if(window.gsap&&!motion.matches){
+  const parts=state==='reused'?['.reused1','.reused2']:['.'+state];
+  traceTimeline=gsap.timeline({defaults:{duration:.42,ease:'power2.out'}});
+  traceTimeline.fromTo(parts,{opacity:.3,scaleX:.15},{opacity:1,scaleX:1,stagger:.12,clearProps:'opacity,transform'});
+ }
+}));
+motion.addEventListener('change',()=>{if(traceTimeline){traceTimeline.progress(1);traceTimeline.kill();}});
